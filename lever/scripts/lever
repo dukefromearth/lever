@@ -7,15 +7,27 @@ import re
 import sqlite3
 import subprocess
 import sys
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 
-SCHEMA = """
+LOOKUPS = """
+CREATE TABLE IF NOT EXISTS lookup (
+    project TEXT NOT NULL, agent TEXT NOT NULL, command TEXT NOT NULL,
+    lesson INTEGER, recorded TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    recovered INTEGER NOT NULL DEFAULT 0
+)
+"""
+
+SCHEMA = (
+    """
 CREATE TABLE IF NOT EXISTS task (
     id INTEGER PRIMARY KEY, project TEXT NOT NULL, summary TEXT NOT NULL,
     session TEXT, started TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS by_project ON task(project);
+CREATE TABLE IF NOT EXISTS task_source (
+    task INTEGER PRIMARY KEY REFERENCES task(id), agent TEXT NOT NULL
+);
 CREATE VIRTUAL TABLE IF NOT EXISTS titles USING fts5(summary, content=task, content_rowid=id);
 CREATE TRIGGER IF NOT EXISTS index_task AFTER INSERT ON task BEGIN
     INSERT INTO titles(rowid,summary) VALUES(new.id,new.summary);
@@ -31,6 +43,9 @@ CREATE TABLE IF NOT EXISTS evidence (
 );
 CREATE INDEX IF NOT EXISTS by_lesson ON evidence(lesson);
 """
+    + LOOKUPS
+    + ";"
+)
 
 # Preview length limits context only. All observations remain searchable.
 PREVIEW = 5
@@ -50,6 +65,45 @@ def project_key():
     except FileNotFoundError:
         pass
     return "dir:" + str(Path.cwd())
+
+
+def agent_name():
+    if os.getenv("LEVER_AGENT"):
+        return os.environ["LEVER_AGENT"]
+    for name, markers in (
+        ("Codex", ("CODEX_THREAD_ID", "CODEX_SESSION_ID")),
+        ("Claude", ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID")),
+        ("Gemini", ("GEMINI_CLI", "GEMINI_SESSION_ID", "ANTIGRAVITY_AGENT")),
+    ):
+        if any(os.getenv(key) for key in markers):
+            return name
+    # GOTCHA: Antigravity's shell may inherit no host environment markers.
+    pid = os.getppid()
+    with suppress(OSError, ValueError):
+        while pid > 1:
+            result = subprocess.run(
+                ["ps", "-p", str(pid), "-o", "ppid=,comm="],
+                capture_output=True,
+                text=True,
+            )
+            parent, program = result.stdout.strip().split(None, 1)
+            if Path(program).name.lower() in ("antigravity", "agy", "gemini"):
+                return "Gemini"
+            pid = int(parent)
+    return "Unknown"
+
+
+def count_lookup(db, args, project):
+    # A locked or read-only store must never prevent a successful lookup.
+    db.rollback()
+    with suppress(sqlite3.Error):
+        db.execute("PRAGMA busy_timeout=100")
+        db.execute(LOOKUPS)
+        db.execute(
+            "INSERT INTO lookup(project,agent,command,lesson) VALUES(?,?,?,?)",
+            (project, agent_name(), args.command, getattr(args, "id", None)),
+        )
+        db.commit()
 
 
 def scope_name(row):
@@ -194,11 +248,13 @@ def start(db, summary, project):
         or os.getenv("CODEX_SESSION_ID")
         or os.getenv("CLAUDE_CODE_SESSION_ID")
     )
+    agent = agent_name()
     db.executescript(SCHEMA)
     key = db.execute(
         "INSERT INTO task(project,summary,session) VALUES(?,?,?)",
         (project, summary, session),
     ).lastrowid
+    db.execute("INSERT INTO task_source VALUES(?,?)", (key, agent))
     db.commit()
     print(f"task {key}")
     lessons(db, project, [summary], preview=True)
@@ -214,6 +270,11 @@ def line(value):
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    dashboard = commands.add_parser("dashboard", help="open local usage statistics")
+    dashboard.add_argument("--no-open", action="store_true", help="print the URL only")
+    dashboard.add_argument(
+        "--port", type=int, default=0, help="local port (default: automatic)"
+    )
     begin = commands.add_parser(
         "start", help="log a local task and recall related decisions and work"
     )
@@ -265,10 +326,16 @@ def arguments():
 
 def main():
     args = arguments()
-    project = project_key()
     path = Path(
         os.getenv("LEVER_DB") or "~/.local/share/lever/lessons.sqlite3"
     ).expanduser()
+    if args.command == "dashboard":
+        # Keep __pycache__ out of the installer's managed skill fingerprint.
+        sys.dont_write_bytecode = True
+        from dashboard import serve
+
+        return serve(path, args.port, args.no_open)
+    project = project_key()
     if args.command == "start":
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     elif not path.exists():
@@ -289,6 +356,8 @@ def main():
             show(db, args.id, project)
         else:
             record(db, args, project)
+        if args.command in ("find", "show") and not os.getenv("LEVER_NO_TRACK"):
+            count_lookup(db, args, project)
 
 
 if __name__ == "__main__":

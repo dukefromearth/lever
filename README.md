@@ -33,6 +33,18 @@ The installer links each selected host and `~/.local/bin/lever` to one managed c
 
 **Removal.** Remove only the installer-created links from the table. Removing the shared link affects both Codex and Gemini. Once no hosts use it, remove the CLI link and managed skill folder. The database stays separate.
 
+## Dashboard
+
+```sh
+lever dashboard
+```
+
+Opens a read-only dashboard for all projects in your local store. Filter by project, agent and time. Select a row to inspect a lesson, task or call. The page refreshes every 15 seconds while visible. Stop the server with Ctrl+C. Use `--no-open` to print the private loopback URL without launching a browser, or `--port 8765` for a fixed port. No extra packages or external services are needed.
+
+- **Calls** count starts, saves, logs and recorded lookups. A lookup is an explicit `find` or `show`. Earlier versions recorded only starts, saves and logs. Lookup recording is best effort and skips search text. Set `LEVER_NO_TRACK=1` to skip recording lookups.
+- **Agents** identify the task owner for starts, saves and logs, and the caller for lookups. Antigravity is grouped with Gemini. Unidentified clients appear as Unknown. Set `LEVER_AGENT` to supply a label.
+- **Helped** and **Hurt** count reported outcomes in the selection. Lessons and tasks include those with matching activity, even when created earlier. Search, scope and status refine the table.
+
 ## Use it
 
 Try `$lever Investigate why a newly added command needs a restart.` in Codex or the same request with `/lever` in Claude Code. The [skill](lever/SKILL.md) carries the disposition and the [memory guide](lever/references/memory.md) covers the occasional write. Only an agent that uses the skill or calls the CLI participates. There is no background capture or automatic rewriting of instructions.
