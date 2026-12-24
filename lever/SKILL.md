@@ -5,6 +5,8 @@ description: Improve how an agent approaches unfamiliar or recurring work. Recal
 
 Protect the outcome. Treat the current design as a hypothesis. When work feels hard, repetitive or surprisingly easy, ask what a cheaper approach would make possible.
 
+**An evaluation of intelligence must be capable of recognizing a better solution than the evaluator anticipated.**
+
 | When | What to do |
 | --- | --- |
 | Starting a task | Run `lever start 'goal, constraint and likely first move'` in the project. Keep it brief and sanitized. |

@@ -64,6 +64,10 @@ A delegated agent spent 80 minutes investigating an optimization without meaning
 
 ## 6. Evaluating nondeterministic behavior
 
+**An evaluation of intelligence must be capable of recognizing a better solution than the evaluator anticipated.**
+
+Automate checks for verifiable constraints. For subjective claims, use an independent reviewer who can reason about alternatives. Prescribe a specific method only when the method itself is a genuine requirement.
+
 Suppose we want to know whether an agent recognizes opportunities to improve how it works. Some runs produce a new Lever lesson. Others don't.
 
 **Bad**
