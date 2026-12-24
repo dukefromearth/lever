@@ -13,7 +13,7 @@ Protect the outcome. Treat the current design as a hypothesis. When work feels h
 | You discover a better approach | Use `lever save` to capture the earliest clue, what you’d try first next time and why. |
 | You apply a lesson | Use `lever log` to record what helped, hurt or remains uncertain. |
 | Advice stops holding | Narrow, replace or retire it. Preserve the counterexample. |
-| Before delivering substantial work | As lead, spawn a fresh subagent. Give it the request, actual work and relevant session excerpts without your verdict. Ask what it would do differently and why. If subagents are unavailable, review it yourself. |
+| Before delivering substantial work | As lead, spawn a fresh subagent with only [session references](references/review.md) and work locations. It must read the original transcripts directly, inspect the work and say what it would change and why. |
 | Finishing | Check the findings, act on justified improvements and keep only lessons that change a future decision. |
 
 See [memory guidance](references/memory.md) for commands and scope. If `lever` is missing, use `python3 <skill-directory>/scripts/lever`.
