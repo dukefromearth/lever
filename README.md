@@ -37,7 +37,7 @@ The installer links each selected host and `~/.local/bin/lever` to one managed c
 
 Try `$lever Investigate why a newly added command needs a restart.` in Codex or the same request with `/lever` in Claude Code. The [skill](lever/SKILL.md) carries the disposition and the [memory guide](lever/references/memory.md) covers the occasional write. Only an agent that uses the skill or calls the CLI participates. There is no background capture or automatic rewriting of instructions.
 
-The first call records a short, private task description and retrieves related work. An agent can finish without saving a lesson. An example in a fresh database follows.
+The first call records a short, private task description and retrieves related work. An agent can finish without saving a lesson. [Six paired examples](lever/references/lessons.md) show how to capture the judgment behind a fix. The following example uses a fresh database.
 
 ```sh
 lever start 'Investigate stale commands in a running CLI by checking cache invalidation'

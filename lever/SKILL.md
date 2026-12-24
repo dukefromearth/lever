@@ -10,7 +10,7 @@ Protect the outcome. Treat the current design as a hypothesis. When work feels h
 | Starting a task | Run `lever start 'goal, constraint and likely first move'` in the project. Keep it brief and sanitized. |
 | A constraint emerges | Use `lever find` and `lever show ID` to check whether an earlier decision applies. |
 | You spot an opportunity | Act within scope. Try the smallest useful change and compare results as the consumer. |
-| You discover a better approach | Use `lever save` to capture the earliest clue, what you’d try first next time and why. |
+| You discover a better approach | Use `lever save` to capture the earliest clue, what you’d try first next time and why. If unsure what’s worth keeping, [compare six examples](references/lessons.md). |
 | You apply a lesson | Use `lever log` to record what helped, hurt or remains uncertain. |
 | Advice stops holding | Narrow, replace or retire it. Preserve the counterexample. |
 | Before delivering substantial work | As lead, spawn a fresh subagent with only [session references](references/review.md) and work locations. It must read the original transcripts directly, inspect the work and say what it would change and why. |
