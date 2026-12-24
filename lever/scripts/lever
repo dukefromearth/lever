@@ -1,0 +1,299 @@
+#!/usr/bin/env python3
+"""Local task history and evidence for decisions worth revisiting."""
+
+import argparse
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+from contextlib import closing
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS task (
+    id INTEGER PRIMARY KEY, project TEXT NOT NULL, summary TEXT NOT NULL,
+    session TEXT, started TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS by_project ON task(project);
+CREATE VIRTUAL TABLE IF NOT EXISTS titles USING fts5(summary, content=task, content_rowid=id);
+CREATE TRIGGER IF NOT EXISTS index_task AFTER INSERT ON task BEGIN
+    INSERT INTO titles(rowid,summary) VALUES(new.id,new.summary);
+END;
+CREATE TABLE IF NOT EXISTS lesson (
+    id INTEGER PRIMARY KEY, scope TEXT NOT NULL, cue TEXT NOT NULL, move TEXT NOT NULL,
+    retired INTEGER NOT NULL DEFAULT 0, UNIQUE(scope,cue,move)
+);
+CREATE TABLE IF NOT EXISTS evidence (
+    lesson INTEGER NOT NULL REFERENCES lesson(id),
+    task INTEGER NOT NULL REFERENCES task(id),
+    event TEXT NOT NULL, note TEXT NOT NULL, recorded TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS by_lesson ON evidence(lesson);
+"""
+
+# Preview length limits context only. All observations remain searchable.
+PREVIEW = 5
+
+
+def project_key():
+    if os.getenv("LEVER_PROJECT"):
+        return "project:" + os.environ["LEVER_PROJECT"]
+    # GOTCHA: a linked worktree has a .git file pointing to per-worktree state.
+    # The common directory survives a switch between worktrees.
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--git-common-dir"], capture_output=True, text=True
+        )
+        if not result.returncode:
+            return "git:" + str(Path(result.stdout.rstrip("\n")).resolve())
+    except FileNotFoundError:
+        pass
+    return "dir:" + str(Path.cwd())
+
+
+def scope_name(row):
+    return "project" if ":" in row["scope"] else row["scope"]
+
+
+def visible(db, key, project):
+    lesson = db.execute(
+        "SELECT * FROM lesson WHERE id=? AND scope IN (?,'user','general')",
+        (key, project),
+    ).fetchone()
+    if not lesson:
+        raise ValueError("no such lesson in this project")
+    return lesson
+
+
+def record(db, args, project):
+    # Check task, scope and lifecycle under one lock. A concurrent agent may
+    # have retired a lesson after it was first viewed.
+    db.execute("BEGIN IMMEDIATE")
+    if not db.execute(
+        "SELECT 1 FROM task WHERE id=? AND project=?", (args.task, project)
+    ).fetchone():
+        raise ValueError(
+            "no such task here, run lever start or check lever find --tasks"
+        )
+    scope = project if args.scope == "project" else args.scope
+    if args.command == "save":
+        values = (scope, args.cue, args.move)
+        old = db.execute(
+            "SELECT id FROM lesson WHERE scope=? AND cue=? AND move=?", values
+        ).fetchone()
+        if old:
+            raise ValueError(f"already recorded, inspect with lever show {old['id']}")
+        key = db.execute(
+            "INSERT INTO lesson(scope,cue,move) VALUES(?,?,?)", values
+        ).lastrowid
+        event = "saved"
+    else:
+        key, event = args.id, args.event
+        lesson = visible(db, key, project)
+        if lesson["scope"] != scope:
+            raise ValueError(
+                f"confirm --scope {scope_name(lesson)} and check evidence for private details"
+            )
+        if bool(lesson["retired"]) != (event == "restore"):
+            raise ValueError(
+                "incompatible state, inspect with lever show before logging"
+            )
+        if event in ("retire", "restore"):
+            db.execute(
+                "UPDATE lesson SET retired=? WHERE id=?", (event == "retire", key)
+            )
+
+    db.execute(
+        "INSERT INTO evidence(lesson,task,event,note) VALUES(?,?,?,?)",
+        (key, args.task, event, args.evidence),
+    )
+    db.commit()
+    print(f"lesson {key} {event}")
+
+
+def show(db, key, project):
+    # GOTCHA: without a snapshot, a concurrent retirement can split status and history.
+    db.execute("BEGIN")
+    row = visible(db, key, project)
+    state = "retired" if row["retired"] else "active"
+    print(f"lesson {key} {scope_name(row)} {state} | {row['cue']} → {row['move']}")
+    history = db.execute(
+        """
+        SELECT e.*, CASE WHEN t.project=? THEN t.summary END AS summary
+        FROM evidence e JOIN task t ON e.task=t.id WHERE lesson=? ORDER BY e.rowid
+    """,
+        (project, key),
+    )
+    for item in history:
+        local = f" | task {item['task']} {item['summary']}" if item["summary"] else ""
+        print(f"  {item['recorded']}Z {item['event']} | {item['note']}{local}")
+
+
+def words(terms):
+    return set(re.findall(r"[^\W_]+", " ".join(terms).casefold()))
+
+
+def tasks(db, project, terms, exclude=0):
+    # Quote tokens separately so task text can never become an FTS expression.
+    sql = "SELECT id, started, summary FROM task WHERE project=? ORDER BY id DESC"
+    params = [project]
+    if terms:
+        tokens = words(terms)
+        if not tokens:
+            return
+        sql = """SELECT t.id, t.started, t.summary FROM titles JOIN task t ON t.id=titles.rowid
+               WHERE t.project=? AND titles MATCH ? AND t.id!=? ORDER BY rank,t.id DESC"""
+        params += [" OR ".join(f'"{word}"' for word in sorted(tokens)), exclude]
+    if exclude:
+        sql += f" LIMIT {PREVIEW}"
+    for row in db.execute(sql, params):
+        print(f"task {row['id']} {row['started'][:10]} | {row['summary']}")
+
+
+def lessons(db, project, terms, retired=False, preview=False):
+    rows = db.execute(
+        """
+        SELECT l.*, count(DISTINCT CASE WHEN event NOT IN ('retire','restore')
+                                       THEN t.session END) sessions,
+               sum(event='helped') helped, sum(event='hurt') hurt,
+               max(e.recorded) updated, max(e.rowid) recent
+        FROM lesson l JOIN evidence e ON l.id=e.lesson JOIN task t ON t.id=e.task
+        WHERE scope IN (?,'user','general') AND retired=?
+        GROUP BY l.id ORDER BY sessions DESC, recent DESC
+    """,
+        (project, retired),
+    )
+    # GOTCHA: opposing choices can share every search term. Never merge on a match.
+    query = (
+        words(terms) if preview else {w.casefold() for s in terms for w in s.split()}
+    )
+    matches = []
+    for row in rows:
+        text = f"{row['cue']} {row['move']}"
+        if preview:
+            hits = len(query & words([text]))
+        else:
+            lower = text.casefold()
+            hits = sum(word in lower for word in query)
+        if hits or not query or (preview and row["scope"] == "user"):
+            matches.append((hits, row))
+    matches.sort(key=lambda pair: -pair[0])
+    for _, row in matches[: PREVIEW if preview else None]:
+        counts = f"sessions={row['sessions']} helped={row['helped']} hurt={row['hurt']}"
+        move = f" → {row['move']}" if terms and not preview else ""
+        print(
+            f"lesson {row['id']} {scope_name(row)} {row['updated'][:10]} {counts} | {row['cue']}{move}"
+        )
+
+
+def start(db, summary, project):
+    session = (
+        os.getenv("LEVER_SESSION")
+        or os.getenv("CODEX_THREAD_ID")
+        or os.getenv("CODEX_SESSION_ID")
+        or os.getenv("CLAUDE_CODE_SESSION_ID")
+    )
+    db.executescript(SCHEMA)
+    key = db.execute(
+        "INSERT INTO task(project,summary,session) VALUES(?,?,?)",
+        (project, summary, session),
+    ).lastrowid
+    db.commit()
+    print(f"task {key}")
+    lessons(db, project, [summary], preview=True)
+    tasks(db, project, [summary], exclude=key)
+
+
+def line(value):
+    if not value.strip() or not value.isprintable():
+        raise argparse.ArgumentTypeError("expected a nonempty, printable line")
+    return value.strip()
+
+
+def arguments():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    begin = commands.add_parser(
+        "start", help="log a local task and recall related decisions and work"
+    )
+    begin.add_argument(
+        "summary",
+        type=line,
+        help="sanitized objective, constraint and intended approach",
+    )
+    query = commands.add_parser("find", help="browse cues or search by word fragment")
+    query.add_argument("terms", nargs="*")
+    group = query.add_mutually_exclusive_group()
+    group.add_argument(
+        "--retired", action="store_true", help="show retired lessons only"
+    )
+    group.add_argument(
+        "--tasks", action="store_true", help="search local task summaries by word"
+    )
+    detail = commands.add_parser(
+        "show", help="inspect the original approach and all evidence"
+    )
+    detail.add_argument("id", type=int)
+    # GOTCHA: argparse normally accepts even --s as a scope-changing flag.
+    save = commands.add_parser(
+        "save", allow_abbrev=False, help="record a decision to change next time"
+    )
+    save.add_argument(
+        "cue", type=line, help="what could have been noticed before choosing"
+    )
+    save.add_argument("move", type=line, help="a better first move and its limits")
+    log = commands.add_parser(
+        "log", allow_abbrev=False, help="append evidence or change a lesson's status"
+    )
+    log.add_argument("id", type=int)
+    log.add_argument("event", choices=("seen", "helped", "hurt", "retire", "restore"))
+    for command in (save, log):
+        command.add_argument(
+            "evidence",
+            type=line,
+            help="observed difference, testable prediction or reason",
+        )
+        command.add_argument(
+            "--task", type=int, required=True, help="local task ID from start"
+        )
+        command.add_argument(
+            "--scope", choices=("project", "user", "general"), default="project"
+        )
+    return parser.parse_args()
+
+
+def main():
+    args = arguments()
+    project = project_key()
+    path = Path(
+        os.getenv("LEVER_DB") or "~/.local/share/lever/lessons.sqlite3"
+    ).expanduser()
+    if args.command == "start":
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    elif not path.exists():
+        if args.command == "find":
+            return
+        raise ValueError("no tasks yet, run lever start")
+    with closing(sqlite3.connect(path)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        if args.command == "start":
+            start(db, args.summary, project)
+        elif args.command == "find":
+            if args.tasks:
+                tasks(db, project, args.terms)
+            else:
+                lessons(db, project, args.terms, args.retired)
+        elif args.command == "show":
+            show(db, args.id, project)
+        else:
+            record(db, args, project)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    try:
+        main()
+    except (ValueError, OSError, OverflowError, sqlite3.Error) as error:
+        sys.exit(f"lever: {error}")
